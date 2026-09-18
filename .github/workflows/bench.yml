@@ -1,0 +1,66 @@
+name: ARM64 CPU benchmark
+
+# 在真实 ARM64 机器上跑同一份 agent_cpu.py，得到**实测**耗时。
+# 注意：GitHub 托管的 arm64 runner 是 Neoverse 系，比树莓派 5 的 A76 更新更快，
+# 所以结果只能用来说明「更快的 ARM 都比不过 DCIM」这种上界结论，
+# 不能直接当成树莓派 5 的数字。
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:      # 允许网页上手动点一下重跑
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 线程数必须走环境变量：agent_cpu 在 import numpy 之前读它
+        threads: [1, 4]
+
+    name: arm64 / threads=${{ matrix.threads }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 环境信息
+        run: |
+          uname -a
+          echo "--- cpuinfo ---"
+          grep -E "processor|model name|CPU part|BogoMIPS" /proc/cpuinfo | head -20
+          echo "--- nproc ---"
+          nproc
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安装依赖
+        run: |
+          python -m pip install --upgrade pip
+          # 只装 CPU 版 torch，避免拖入 CUDA 依赖（几百 MB）
+          pip install numpy
+          pip install "torch==2.4.1" --index-url https://download.pytorch.org/whl/cpu
+
+      - name: 跑基准
+        env:
+          AGENT_THREADS: ${{ matrix.threads }}
+          BENCH_REPEATS: '7'
+        run: python bench_offline.py
+
+      - name: 汇总
+        run: |
+          echo "### threads=${{ matrix.threads }}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          cat bench_result.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-threads${{ matrix.threads }}
+          path: bench_result.json
+          retention-days: 30
